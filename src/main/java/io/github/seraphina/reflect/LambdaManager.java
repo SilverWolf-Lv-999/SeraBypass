@@ -141,7 +141,7 @@ public final class LambdaManager {
         }
     }
 
-    private static LambdaMethod<?> createMethod(
+    static LambdaMethod<?> createMethod(
             Method method, Object instance, Object[] arguments) {
         try {
             MethodFactory factory = METHOD_FACTORIES.computeIfAbsent(
@@ -155,10 +155,7 @@ public final class LambdaManager {
             }
             System.arraycopy(arguments, 0, captures, argumentStart, arguments.length);
             Object invoker = factory.factory().invokeWithArguments(captures);
-            if (method.getReturnType() == void.class) {
-                return new LambdaMethod<>((LambdaMethod.VoidInvoker) invoker);
-            }
-            return new LambdaMethod<>((LambdaMethod.ReturnInvoker) invoker);
+            return new LambdaMethod<>(invoker, method, instance, arguments);
         } catch (Throwable throwable) {
             throw new IllegalStateException(
                     "Could not create lambda accessor for method " + method, throwable);

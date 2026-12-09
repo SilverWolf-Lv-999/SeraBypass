@@ -1,6 +1,8 @@
 package io.github.seraphina.reflect;
 
 import java.util.Objects;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 
 public class LambdaMethod<T> extends SeraLambda<T> {
     @FunctionalInterface
@@ -15,15 +17,31 @@ public class LambdaMethod<T> extends SeraLambda<T> {
 
     private final ReturnInvoker returnInvoker;
     private final VoidInvoker voidInvoker;
+    private final Method targetMethod;
+    private final Object receiver;
+    private final Object[] arguments;
 
-    LambdaMethod(ReturnInvoker returnInvoker) {
-        this.returnInvoker = Objects.requireNonNull(returnInvoker, "returnInvoker");
-        this.voidInvoker = null;
+    LambdaMethod(Object invoker, Method targetMethod, Object receiver, Object[] arguments) {
+        Objects.requireNonNull(invoker, "invoker");
+        this.returnInvoker = targetMethod.getReturnType() == void.class ? null : (ReturnInvoker) invoker;
+        this.voidInvoker = targetMethod.getReturnType() == void.class ? (VoidInvoker) invoker : null;
+        this.targetMethod = targetMethod;
+        this.receiver = receiver;
+        this.arguments = arguments.clone();
     }
 
-    LambdaMethod(VoidInvoker voidInvoker) {
-        this.returnInvoker = null;
-        this.voidInvoker = Objects.requireNonNull(voidInvoker, "voidInvoker");
+    @SuppressWarnings("unchecked")
+    public LambdaMethod<T> bind(Object instance) {
+        if (Modifier.isStatic(targetMethod.getModifiers())) {
+            if (instance != null) {
+                throw new IllegalArgumentException("A static lambda does not accept a receiver");
+            }
+        } else if (!targetMethod.getDeclaringClass().isInstance(instance)) {
+            throw new IllegalArgumentException("An instance of " + targetMethod.getDeclaringClass().getName()
+                    + " is required for " + targetMethod);
+        }
+        return instance == receiver ? this
+                : (LambdaMethod<T>) LambdaManager.createMethod(targetMethod, instance, arguments);
     }
 
     @Override
