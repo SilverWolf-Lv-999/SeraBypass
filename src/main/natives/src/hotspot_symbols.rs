@@ -37,6 +37,7 @@ unsafe extern "system" {
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
     fn GetModuleFileNameW(module: *mut c_void, name: *mut u16, size: u32) -> u32;
     fn GetLastError() -> u32;
+    fn LocalFree(memory: *mut c_void) -> *mut c_void;
 }
 
 #[link(name = "dbghelp")]
@@ -91,7 +92,7 @@ impl SymbolSession {
             searchPath[index] = 0;
         }
         let options = SymGetOptions();
-        SymSetOptions((options & !2) | 0x80600);
+        SymSetOptions((options & !(2 | 0x40)) | 0x80600);
         if SymInitializeW(process, searchPath.as_ptr(), 0) == 0 {
             SymSetOptions(options);
             CloseHandle(process);
@@ -147,29 +148,84 @@ impl SymbolSession {
         Ok(core::mem::transmute_copy(&address))
     }
 
-    pub unsafe fn requireSize(&self, name: &[u8], expected: u64) -> Result<(), &'static [u8]> {
+    pub unsafe fn typeId(&self, name: &[u8]) -> Result<u32, &'static [u8]> {
         let mut info: SymbolInfo = zeroed();
         info.sizeOfStruct = 88;
         info.maxNameLen = info.name.len() as u32;
-        let mut length = 0u64;
-        if SymGetTypeFromName(self.process, self.module, name.as_ptr(), &mut info) == 0
-            || SymGetTypeInfo(
-                self.process,
-                self.module,
-                info.typeIndex,
-                2,
-                (&mut length as *mut u64).cast(),
-            ) == 0
-            || length != expected
-        {
+        if SymGetTypeFromName(self.process, self.module, name.as_ptr(), &mut info) == 0 {
             crate::log::error(format_args!(
-                "Unsupported HotSpot type layout: {} (size {})",
-                core::str::from_utf8(&name[..name.len() - 1]).unwrap_or("unknown"),
-                length
+                "Missing HotSpot type: {}",
+                core::str::from_utf8(&name[..name.len() - 1]).unwrap_or("unknown")
             ));
             return Err(b"HotSpot type information is unavailable or incompatible; install the matching jvm.pdb\0");
         }
-        Ok(())
+        Ok(info.typeIndex)
+    }
+
+    pub unsafe fn property<T: Copy + Default>(
+        &self,
+        typeId: u32,
+        query: u32,
+    ) -> Result<T, &'static [u8]> {
+        let mut value = T::default();
+        if SymGetTypeInfo(
+            self.process,
+            self.module,
+            typeId,
+            query,
+            (&mut value as *mut T).cast(),
+        ) == 0
+        {
+            return Err(b"Required HotSpot type property is unavailable in the matching PDB\0");
+        }
+        Ok(value)
+    }
+
+    pub unsafe fn memberOffset(
+        &self,
+        typeId: u32,
+        name: &[u8],
+        expectedSize: usize,
+    ) -> Result<usize, &'static [u8]> {
+        let count: u32 = self.property(typeId, 13)?;
+        if count > 128 {
+            return Err(b"HotSpot type has too many members for layout resolution\0");
+        }
+        let mut children = [0u32; 130];
+        children[0] = count;
+        if SymGetTypeInfo(
+            self.process,
+            self.module,
+            typeId,
+            7,
+            children.as_mut_ptr().cast(),
+        ) == 0
+        {
+            return Err(b"Cannot resolve HotSpot type members\0");
+        }
+        for child in &children[2..2 + count as usize] {
+            let Ok(address) = self.property::<usize>(*child, 1) else {
+                continue;
+            };
+            let wide = address as *const u16;
+            if wide.is_null() {
+                continue;
+            }
+            let matches = name
+                .iter()
+                .enumerate()
+                .all(|(index, value)| ptr::read(wide.add(index)) == *value as u16)
+                && ptr::read(wide.add(name.len())) == 0;
+            LocalFree(wide.cast_mut().cast());
+            if matches {
+                let memberType = self.property::<u32>(*child, 4)?;
+                if self.property::<u64>(memberType, 2)? as usize != expectedSize {
+                    return Err(b"HotSpot member type is incompatible with the native operation\0");
+                }
+                return Ok(self.property::<u32>(*child, 10)? as usize);
+            }
+        }
+        Err(b"Required HotSpot member offset is unavailable\0")
     }
 }
 

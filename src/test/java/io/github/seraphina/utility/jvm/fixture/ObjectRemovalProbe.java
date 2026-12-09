@@ -6,6 +6,7 @@ import org.objectweb.asm.Opcodes;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.lang.management.ManagementFactory;
 import java.lang.ref.SoftReference;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -21,6 +22,19 @@ public class ObjectRemovalProbe {
 
     public static void main(String[] arguments) throws Throwable {
         ObjectUtility.removed(null);
+        if (arguments.length != 0 && arguments[0].equals("unsupported")) {
+            Object value = new Object();
+            Object[] references = {value};
+            try {
+                ObjectUtility.removed(value);
+                throw new AssertionError("Unsupported collector was accepted");
+            } catch (UnsupportedOperationException expected) {
+                require(expected.getMessage().contains("G1, Parallel or Serial"), "Unexpected failure: " + expected);
+                require(value == references[0], "Unsupported collector modified a reference");
+            }
+            System.out.println("UNSUPPORTED_GC_OK");
+            return;
+        }
         Object target = new String("target");
         Object other = new String("target");
         Object[] array = {target, other, target};
@@ -45,9 +59,11 @@ public class ObjectRemovalProbe {
         long global = 0;
         long weakGlobal = 0;
         AtomicBoolean nativeCleared = new AtomicBoolean();
-        CountDownLatch nativeReady = new CountDownLatch(1);
+        AtomicBoolean attachedCleared = new AtomicBoolean();
+        CountDownLatch nativeReady = new CountDownLatch(2);
         CountDownLatch nativeRelease = new CountDownLatch(1);
         Thread nativeThread = null;
+        Thread attachedThread = null;
         if (arguments.length != 0) {
             System.load(arguments[0]);
             global = NativeReferences.create(target, false);
@@ -55,6 +71,9 @@ public class ObjectRemovalProbe {
             nativeThread = new Thread(() -> nativeCleared.set(
                     NativeReferences.holdLocal(captured, nativeReady, nativeRelease)));
             nativeThread.start();
+            attachedThread = new Thread(() -> attachedCleared.set(
+                    NativeReferences.holdAttached(captured, nativeReady, nativeRelease)));
+            attachedThread.start();
             require(nativeReady.await(10, TimeUnit.SECONDS), "JNI local holder did not start");
         }
         try {
@@ -76,6 +95,8 @@ public class ObjectRemovalProbe {
         if (nativeThread != null) {
             nativeThread.join(10000);
             require(!nativeThread.isAlive() && nativeCleared.get(), "JNI local reference survived");
+            attachedThread.join(10000);
+            require(!attachedThread.isAlive() && attachedCleared.get(), "Attached JNI/JVMTI reference survived");
             require(NativeReferences.clearedAndRelease(global, false), "JNI global reference survived");
             require(NativeReferences.clearedAndRelease(weakGlobal, true), "JNI weak global reference survived");
         }
@@ -110,6 +131,19 @@ public class ObjectRemovalProbe {
                     "Repeated array removal failed");
             System.gc();
         }
+        Object largeTarget = new byte[32 * 1024 * 1024];
+        var memory = ManagementFactory.getMemoryMXBean();
+        long usedBefore = memory.getHeapMemoryUsage().getUsed();
+        long collectionsBefore = ManagementFactory.getGarbageCollectorMXBeans().stream()
+                .mapToLong(bean -> Math.max(0, bean.getCollectionCount())).sum();
+        ObjectUtility.removed(largeTarget);
+        long collectionsAfter = ManagementFactory.getGarbageCollectorMXBeans().stream()
+                .mapToLong(bean -> Math.max(0, bean.getCollectionCount())).sum();
+        long reclaimed = usedBefore - memory.getHeapMemoryUsage().getUsed();
+        require(largeTarget == null, "Large target reference survived");
+        require(collectionsAfter >= collectionsBefore + 2, "Follow-up GC did not complete");
+        require(reclaimed >= 16 * 1024 * 1024, "Large target memory was not reclaimed: " + reclaimed);
+        System.out.println("RECLAIMED_HEAP_BYTES=" + reclaimed);
         System.out.println("OBJECT_REMOVAL_OK");
     }
 

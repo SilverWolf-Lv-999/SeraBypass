@@ -7,6 +7,7 @@ extern crate alloc;
 
 mod deoptimize;
 mod hotspot_symbols;
+mod native_buffer;
 mod object;
 mod jvm;
 mod klass;

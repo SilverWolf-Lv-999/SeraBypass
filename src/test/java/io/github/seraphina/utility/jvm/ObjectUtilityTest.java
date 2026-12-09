@@ -68,7 +68,9 @@ class ObjectUtilityTest {
                 List.of("-Xint", "-XX:+UseG1GC"),
                 List.of("-Xbatch", "-XX:+UseG1GC"),
                 List.of("-Xbatch", "-XX:+UseSerialGC", "-XX:-UseCompressedOops"),
-                List.of("-Xbatch", "-XX:+UseParallelGC"));
+                List.of("-Xbatch", "-XX:+UseParallelGC"),
+                List.of("-XX:+UseZGC"),
+                List.of("-XX:+UseShenandoahGC"));
         for (int index = 0; index < modes.size(); index++) {
             Path log = directory.resolve("probe-" + index + ".log");
             var command = new ArrayList<String>();
@@ -76,7 +78,7 @@ class ObjectUtilityTest {
             command.addAll(modes.get(index));
             command.addAll(List.of("-Xmx256m", "-XX:ErrorFile=" + directory.resolve("hs_err_pid%p.log"),
                     "-cp", String.join(File.pathSeparator, classpath),
-                    ObjectRemovalProbe.class.getName(), library.toString()));
+                    ObjectRemovalProbe.class.getName(), index < 4 ? library.toString() : "unsupported"));
             Process child = new ProcessBuilder(command).redirectErrorStream(true)
                     .redirectOutput(log.toFile()).start();
             boolean finished = child.waitFor(60, TimeUnit.SECONDS);
@@ -86,7 +88,7 @@ class ObjectUtilityTest {
             String output = Files.readString(log);
             assertTrue(finished, modes.get(index) + " timed out: " + output);
             assertEquals(0, child.exitValue(), modes.get(index) + ": " + output);
-            assertTrue(output.contains("OBJECT_REMOVAL_OK"), output);
+            assertTrue(output.contains(index < 4 ? "OBJECT_REMOVAL_OK" : "UNSUPPORTED_GC_OK"), output);
         }
     }
 }
