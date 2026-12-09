@@ -15,6 +15,7 @@ import org.objectweb.asm.tree.VarInsnNode;
 
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
+import java.lang.management.ThreadInfo;
 import java.security.ProtectionDomain;
 import java.util.HashSet;
 import java.util.Map;
@@ -39,7 +40,9 @@ public final class StackTraceAgent implements ClassFileTransformer {
         Class.forName("io.github.seraphina.stack.PrintedStackFrame", true, null);
         instrumentation.redefineModule(Object.class.getModule(), Set.of(context.getModule()),
                 Map.of(), Map.of(), Set.of(), Map.of());
-        Class<?>[] targets = {Throwable.class, Thread.class, StackWalker.class};
+        instrumentation.redefineModule(ThreadInfo.class.getModule(), Set.of(context.getModule()),
+                Map.of(), Map.of(), Set.of(), Map.of());
+        Class<?>[] targets = {Throwable.class, Thread.class, StackWalker.class, ThreadInfo.class};
         StackTraceAgent transformer = new StackTraceAgent();
         instrumentation.addTransformer(transformer, true);
         try {
@@ -58,7 +61,8 @@ public final class StackTraceAgent implements ClassFileTransformer {
     @Override
     public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
                             ProtectionDomain protectionDomain, byte[] classfileBuffer) {
-        if (!Set.of("java/lang/Throwable", "java/lang/Thread", "java/lang/StackWalker").contains(className)) {
+        if (!Set.of("java/lang/Throwable", "java/lang/Thread", "java/lang/StackWalker",
+                "java/lang/management/ThreadInfo").contains(className)) {
             return null;
         }
         String context = "io/github/seraphina/stack/StackTraceContext";
@@ -90,6 +94,20 @@ public final class StackTraceAgent implements ClassFileTransformer {
                     } else if (method.name.equals("getAllStackTraces")) {
                         replacement.add(new MethodInsnNode(Opcodes.INVOKESTATIC, context, "allStacks",
                                 "(Ljava/util/Map;)Ljava/util/Map;", false));
+                    }
+                } else if (className.equals("java/lang/management/ThreadInfo")
+                        && method.name.equals("initialize") && instruction.getOpcode() == Opcodes.RETURN) {
+                    for (String field : new String[]{"stackTrace", "lockedMonitors"}) {
+                        String descriptor = field.equals("stackTrace")
+                                ? "[Ljava/lang/StackTraceElement;" : "[Ljava/lang/management/MonitorInfo;";
+                        replacement.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                        replacement.add(new InsnNode(Opcodes.DUP));
+                        replacement.add(new FieldInsnNode(Opcodes.GETFIELD, className, field, descriptor));
+                        replacement.add(new VarInsnNode(Opcodes.ALOAD, 1));
+                        replacement.add(new MethodInsnNode(Opcodes.INVOKESTATIC, context,
+                                field.equals("stackTrace") ? "managementStack" : "managementMonitors",
+                                "(" + descriptor + "Ljava/lang/Thread;)" + descriptor, false));
+                        replacement.add(new FieldInsnNode(Opcodes.PUTFIELD, className, field, descriptor));
                     }
                 } else if (className.equals("java/lang/StackWalker")
                         && instruction instanceof MethodInsnNode call

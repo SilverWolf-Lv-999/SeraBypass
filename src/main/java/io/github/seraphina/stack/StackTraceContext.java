@@ -1,5 +1,6 @@
 package io.github.seraphina.stack;
 
+import java.lang.management.MonitorInfo;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -23,6 +24,23 @@ public final class StackTraceContext {
     public static StackTraceElement[] threadStack(StackTraceElement[] original, Thread thread) {
         StackTraceElement[] stack = ACTIVE_STACKS.get(thread);
         return stack == null ? original : stack.clone();
+    }
+
+    public static StackTraceElement[] managementStack(StackTraceElement[] original, Thread thread) {
+        StackTraceElement[] stack = ACTIVE_STACKS.get(thread);
+        return stack == null ? original : Arrays.copyOf(stack, Math.min(stack.length, original.length));
+    }
+
+    public static MonitorInfo[] managementMonitors(MonitorInfo[] original, Thread thread) {
+        if (!ACTIVE_STACKS.containsKey(thread)) {
+            return original;
+        }
+        MonitorInfo[] monitors = new MonitorInfo[original.length];
+        for (int index = 0; index < monitors.length; index++) {
+            MonitorInfo monitor = original[index];
+            monitors[index] = new MonitorInfo(monitor.getClassName(), monitor.getIdentityHashCode(), -1, null);
+        }
+        return monitors;
     }
 
     public static Map<Thread, StackTraceElement[]> allStacks(Map<Thread, StackTraceElement[]> original) {

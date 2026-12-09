@@ -7,6 +7,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -144,6 +146,82 @@ class MethodUtilityTest {
             release.countDown();
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void samplesAnotherThreadThroughThreadAndManagementApis() throws Exception {
+        var executor = Executors.newSingleThreadExecutor();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Object monitor = new Object();
+        try {
+            Thread target = executor.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
+            var bean = ManagementFactory.getThreadMXBean();
+            ThreadInfo before = bean.getThreadInfo(target.getId(), Integer.MAX_VALUE);
+            var invocation = executor.submit(() -> {
+                synchronized (monitor) {
+                    return MethodUtility.ivkStatic(LambdaManager.getMethod(
+                            Targets.class, "awaitTrace", null, started, release), STACK);
+                }
+            });
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            StackTraceElement[] expected = {
+                    new StackTraceElement("java.lang.System", "println", "System.java", 1),
+                    new StackTraceElement("seraphina.Null", "null", "Null.java", 12)};
+            assertArrayEquals(expected, target.getStackTrace());
+            assertArrayEquals(expected, Thread.getAllStackTraces().get(target));
+            StackTraceElement[] copy = target.getStackTrace();
+            copy[0] = null;
+            assertArrayEquals(expected, target.getStackTrace());
+            assertEquals(0, bean.getThreadInfo(target.getId(), 0).getStackTrace().length);
+            assertArrayEquals(Arrays.copyOf(expected, 1), bean.getThreadInfo(target.getId(), 1).getStackTrace());
+            ThreadInfo snapshot = bean.getThreadInfo(target.getId(), Integer.MAX_VALUE);
+            assertArrayEquals(expected, snapshot.getStackTrace());
+            assertArrayEquals(expected, bean.getThreadInfo(new long[]{target.getId()}, Integer.MAX_VALUE)[0]
+                    .getStackTrace());
+            ThreadInfo locked = bean.getThreadInfo(new long[]{target.getId()}, true, true)[0];
+            assertArrayEquals(expected, locked.getStackTrace());
+            assertTrue(locked.getLockedMonitors().length > 0);
+            for (var held : locked.getLockedMonitors()) {
+                assertNull(held.getLockedStackFrame());
+                assertEquals(-1, held.getLockedStackDepth());
+            }
+            ThreadInfo dumped = Arrays.stream(bean.dumpAllThreads(true, true))
+                    .filter(info -> info.getThreadId() == target.getId()).findFirst().orElseThrow();
+            assertArrayEquals(expected, dumped.getStackTrace());
+            assertTrue(snapshot.toString().contains("seraphina.Null.null(Null.java:12)"));
+            assertFalse(before.toString().contains("seraphina.Null.null"));
+            assertFalse(bean.getThreadInfo(Thread.currentThread().getId(), Integer.MAX_VALUE)
+                    .toString().contains("seraphina.Null.null"));
+            release.countDown();
+            invocation.get(10, TimeUnit.SECONDS);
+            assertFalse(Arrays.asList(target.getStackTrace()).contains(expected[0]));
+            assertFalse(bean.getThreadInfo(target.getId(), Integer.MAX_VALUE)
+                    .toString().contains("seraphina.Null.null"));
+            assertArrayEquals(expected, snapshot.getStackTrace());
+            assertEquals(0, new Thread().getStackTrace().length);
+            assertNull(bean.getThreadInfo(Long.MAX_VALUE, Integer.MAX_VALUE));
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void dumpStackPrintsTheReplacementToStandardError() throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        PrintStream previous = System.err;
+        try (PrintStream stream = new PrintStream(output, true, StandardCharsets.UTF_8)) {
+            System.setErr(stream);
+            assertNull(MethodUtility.ivkStatic(Thread.class.getMethod("dumpStack"), STACK));
+        } finally {
+            System.setErr(previous);
+        }
+        String text = output.toString(StandardCharsets.UTF_8);
+        assertTrue(text.contains("java.lang.System.println(System.java:1)"), text);
+        assertTrue(text.contains("seraphina.Null.null(Null.java:12)"), text);
+        assertFalse(text.contains("java.lang.Thread.dumpStack"), text);
     }
 
     @Test
