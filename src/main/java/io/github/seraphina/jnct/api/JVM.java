@@ -11,6 +11,19 @@ import io.github.seraphina.jnct.JNCT;
  * values that are valid for that VM instance.</p>
  */
 public final class JVM {
+    public static void removeObject(Object object) {
+        if (object == null) {
+            return;
+        }
+        if (Runtime.version().feature() != 17) {
+            throw new UnsupportedOperationException("Object removal requires HotSpot 17");
+        }
+        Object result = JNCT.ivk("removeObject", object);
+        if (!"removed".equals(result)) {
+            throw new UnsupportedOperationException(String.valueOf(result));
+        }
+    }
+
     public static JVM getInstance() {
         return Holder.INSTANCE;
     }

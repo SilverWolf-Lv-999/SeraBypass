@@ -6,6 +6,8 @@
 extern crate alloc;
 
 mod deoptimize;
+mod hotspot_symbols;
+mod object;
 mod jvm;
 mod klass;
 pub mod log;
@@ -200,6 +202,7 @@ unsafe fn dispatch_jnct_command(
     let is_peer_jvmti = command_bytes == PEER_JVMTI_COMMAND;
     let is_create_jvm = command_bytes == CREATE_JVM_COMMAND;
     let is_deoptimize_classes = command_bytes == DEOPTIMIZE_CLASSES_COMMAND;
+    let is_remove_object = command_bytes == b"removeObject";
     ((*(*environment)).v1_1.ReleaseStringUTFChars)(environment, command, command_characters);
 
     if is_create_jvm {
@@ -208,6 +211,10 @@ unsafe fn dispatch_jnct_command(
 
     if is_deoptimize_classes {
         return deoptimize::deoptimize_classes(environment, arguments);
+    }
+
+    if is_remove_object {
+        return object::remove(environment, arguments);
     }
 
     if is_hello {

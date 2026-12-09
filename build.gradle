@@ -62,6 +62,9 @@ tasks.named('processResources') {
 
 test {
     useJUnitPlatform()
+    inputs.files(fileTree('src/test/natives') {
+        include '*.toml', '*.lock', '*.rs'
+    })
 }
 
 
